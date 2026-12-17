@@ -1,0 +1,134 @@
+name: Build and Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            target: x86_64-linux
+            cc: gcc
+            readelf: readelf
+          - arch: aarch64
+            target: aarch64-linux
+            cc: aarch64-linux-gnu-gcc
+            readelf: aarch64-linux-gnu-readelf
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install aarch64 cross toolchain
+        if: matrix.arch == 'aarch64'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            binutils-aarch64-linux-gnu \
+            gcc-aarch64-linux-gnu \
+            libc6-dev-arm64-cross
+
+      - name: Build
+        env:
+          TARGET: ${{ matrix.target }}
+          CC_VALUE: ${{ matrix.cc }}
+          READELF_VALUE: ${{ matrix.readelf }}
+        run: |
+          set -euo pipefail
+          make clean
+          make CC="$CC_VALUE"
+          file DirtyWrap payload
+
+          case "$TARGET" in
+            x86_64-linux)
+              "$READELF_VALUE" -h DirtyWrap | grep -q 'Advanced Micro Devices X86-64'
+              "$READELF_VALUE" -h payload | grep -q 'Advanced Micro Devices X86-64'
+              ;;
+            aarch64-linux)
+              "$READELF_VALUE" -h DirtyWrap | grep -q 'AArch64'
+              "$READELF_VALUE" -h payload | grep -q 'AArch64'
+              ;;
+            *)
+              echo "unexpected target: $TARGET" >&2
+              exit 1
+              ;;
+          esac
+
+          file DirtyWrap | grep -q 'statically linked'
+
+          if [ "$TARGET" = "x86_64-linux" ]; then
+            ./DirtyWrap --help >/dev/null
+          fi
+
+          mkdir -p dist
+          cp DirtyWrap "dist/DirtyWrap-${TARGET}"
+          chmod +x "dist/DirtyWrap-${TARGET}"
+          tar -C dist -czf "dist/DirtyWrap-${TARGET}.tar.gz" "DirtyWrap-${TARGET}"
+          ls -l dist
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: DirtyWrap-${{ matrix.target }}
+          path: |
+            dist/DirtyWrap-${{ matrix.target }}
+            dist/DirtyWrap-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release
+          pattern: DirtyWrap-*
+          merge-multiple: true
+
+      - name: Generate checksums
+        run: |
+          set -euo pipefail
+          cd release
+          ls -l
+          sha256sum DirtyWrap-* > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber release/*
+          else
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" \
+              --title "DirtyWrap $tag" \
+              --generate-notes \
+              --verify-tag \
+              release/*
+          fi
