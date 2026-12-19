@@ -1,3 +1,5 @@
-DirtyWrap
+dirtywrap-c-exploit
+dirtywrap-c-vulnerable
 payload
 payload.o
+utils.o

@@ -21,7 +21,7 @@ entry-point layout.
 
 ```sh
 make
-./DirtyWrap [target] [command]
+./dirtywrap-c-exploit [target] [command]
 ```
 
 - `target` defaults to `/bin/su`.
@@ -39,3 +39,25 @@ matching toolchain, for example:
 ```sh
 make CC=aarch64-linux-gnu-gcc
 ```
+
+`make` also builds `dirtywrap-c-vulnerable`, a separate non-destructive checker. It creates
+a temporary file, writes known contents, uses the same kTLS page-cache write
+primitive to replace the cached bytes with a marker, reads back the result,
+and unlinks the test file. No system file is modified, and the checker is not
+linked into `dirtywrap-c-exploit`.
+
+```sh
+./dirtywrap-c-vulnerable [timeout_seconds]
+```
+
+Default timeout is 3 seconds. Exit codes:
+
+- `100`: vulnerable; the test file's page cache was mutated
+- `0`: primitive ran but cached bytes did not change
+- `2`: kTLS/TLS_TX unavailable; vulnerability state cannot be determined
+- `3`: inconclusive; old-kernel race path did not land within the timeout
+- `1`: other runtime error
+
+The checker verifies only the page-cache write primitive, not whether a
+particular setuid target and embedded payload successfully produce a root
+shell.

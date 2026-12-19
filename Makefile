@@ -3,7 +3,9 @@
 # Dirty Wrap build:
 #   payload.c -> payload     (freestanding static ELF, no libc)
 #   payload   -> payload.o   (raw bytes embedded by ld -r -b binary)
-#   DirtyWrap.c + payload.o -> DirtyWrap
+#   utils.c   -> utils.o     (shared kTLS page-cache primitive)
+#   DirtyWrap.c + utils.o + payload.o -> dirtywrap-c-exploit
+#   vulnerable.c + utils.o            -> dirtywrap-c-vulnerable (non-destructive checker)
 #
 # Cross-compiling: pass the matching toolchain, e.g.
 #   make CC=aarch64-linux-gnu-gcc
@@ -38,7 +40,7 @@ PAYLOAD_CFLAGS ?= -nostdlib -static -Os -s \
 
 .PHONY: all clean
 
-all: DirtyWrap
+all: dirtywrap-c-exploit dirtywrap-c-vulnerable
 
 payload: payload.c
 	$(CC) $(PAYLOAD_CFLAGS) $< -o $@
@@ -48,8 +50,14 @@ payload: payload.c
 payload.o: payload
 	$(LD) -r -b binary -o $@ $<
 
-DirtyWrap: DirtyWrap.c payload.o
-	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ DirtyWrap.c payload.o
+utils.o: utils.c utils.h
+	$(CC) $(CFLAGS) -c utils.c -o $@
+
+dirtywrap-c-exploit: DirtyWrap.c utils.o payload.o
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ DirtyWrap.c utils.o payload.o
+
+dirtywrap-c-vulnerable: vulnerable.c utils.o
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ vulnerable.c utils.o
 
 clean:
-	rm -f DirtyWrap payload payload.o
+	rm -f dirtywrap-c-exploit dirtywrap-c-vulnerable payload payload.o utils.o
