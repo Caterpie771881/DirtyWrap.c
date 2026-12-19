@@ -51,18 +51,19 @@ jobs:
           READELF_VALUE: ${{ matrix.readelf }}
         run: |
           set -euo pipefail
+          EXP_BIN=dirtywrap-c-exploit
+          VULN_BIN=dirtywrap-c-vulnerable
+
           make clean
           make CC="$CC_VALUE"
-          file DirtyWrap payload
+          file "$EXP_BIN" "$VULN_BIN" payload
 
           case "$TARGET" in
             x86_64-linux)
-              "$READELF_VALUE" -h DirtyWrap | grep -q 'Advanced Micro Devices X86-64'
-              "$READELF_VALUE" -h payload | grep -q 'Advanced Micro Devices X86-64'
+              expected_machine='Advanced Micro Devices X86-64'
               ;;
             aarch64-linux)
-              "$READELF_VALUE" -h DirtyWrap | grep -q 'AArch64'
-              "$READELF_VALUE" -h payload | grep -q 'AArch64'
+              expected_machine='AArch64'
               ;;
             *)
               echo "unexpected target: $TARGET" >&2
@@ -70,25 +71,36 @@ jobs:
               ;;
           esac
 
-          file DirtyWrap | grep -q 'statically linked'
+          for bin in "$EXP_BIN" "$VULN_BIN" payload; do
+            "$READELF_VALUE" -h "$bin" | grep -q "$expected_machine"
+          done
+
+          for bin in "$EXP_BIN" "$VULN_BIN"; do
+            file "$bin" | grep -q 'statically linked'
+          done
 
           if [ "$TARGET" = "x86_64-linux" ]; then
-            ./DirtyWrap --help >/dev/null
+            "./$EXP_BIN" --help >/dev/null
+            "./$VULN_BIN" --help >/dev/null
           fi
 
           mkdir -p dist
-          cp DirtyWrap "dist/DirtyWrap-${TARGET}"
-          chmod +x "dist/DirtyWrap-${TARGET}"
-          tar -C dist -czf "dist/DirtyWrap-${TARGET}.tar.gz" "DirtyWrap-${TARGET}"
+          cp "$EXP_BIN" "dist/${EXP_BIN}-${TARGET}"
+          cp "$VULN_BIN" "dist/${VULN_BIN}-${TARGET}"
+          chmod +x "dist/${EXP_BIN}-${TARGET}" "dist/${VULN_BIN}-${TARGET}"
+          tar -C dist -czf "dist/${EXP_BIN}-${TARGET}.tar.gz" "${EXP_BIN}-${TARGET}"
+          tar -C dist -czf "dist/${VULN_BIN}-${TARGET}.tar.gz" "${VULN_BIN}-${TARGET}"
           ls -l dist
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: DirtyWrap-${{ matrix.target }}
+          name: dirtywrap-c-${{ matrix.target }}
           path: |
-            dist/DirtyWrap-${{ matrix.target }}
-            dist/DirtyWrap-${{ matrix.target }}.tar.gz
+            dist/dirtywrap-c-exploit-${{ matrix.target }}
+            dist/dirtywrap-c-exploit-${{ matrix.target }}.tar.gz
+            dist/dirtywrap-c-vulnerable-${{ matrix.target }}
+            dist/dirtywrap-c-vulnerable-${{ matrix.target }}.tar.gz
           if-no-files-found: error
           retention-days: 7
 
@@ -106,7 +118,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: release
-          pattern: DirtyWrap-*
+          pattern: dirtywrap-c-*
           merge-multiple: true
 
       - name: Generate checksums
@@ -114,7 +126,7 @@ jobs:
           set -euo pipefail
           cd release
           ls -l
-          sha256sum DirtyWrap-* > SHA256SUMS
+          sha256sum dirtywrap-c-exploit-* dirtywrap-c-vulnerable-* > SHA256SUMS
           cat SHA256SUMS
 
       - name: Publish release
