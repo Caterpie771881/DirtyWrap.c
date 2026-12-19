@@ -2,4 +2,6 @@ dirtywrap-c-exploit
 dirtywrap-c-vulnerable
 payload
 payload.o
+payload-abi.o
 utils.o
+.musl-shim/
