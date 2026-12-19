@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   build:
-    name: Build ${{ matrix.target }}
+    name: Build ${{ matrix.target }} (${{ matrix.libc }})
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -23,16 +23,59 @@ jobs:
         include:
           - arch: x86_64
             target: x86_64-linux
+            libc: glibc
             cc: gcc
+            zig_target: ''
+            ld: ''
+            objcopy: ''
+            uapi_base: ''
+            uapi_asm: ''
             readelf: readelf
+            strip: strip
+          - arch: x86_64
+            target: x86_64-linux
+            libc: musl
+            cc: ''
+            zig_target: x86_64-linux-musl
+            ld: ld
+            objcopy: objcopy
+            uapi_base: /usr/include
+            uapi_asm: /usr/include/x86_64-linux-gnu/asm
+            readelf: readelf
+            strip: strip
           - arch: aarch64
             target: aarch64-linux
+            libc: glibc
             cc: aarch64-linux-gnu-gcc
+            zig_target: ''
+            ld: ''
+            objcopy: ''
+            uapi_base: ''
+            uapi_asm: ''
             readelf: aarch64-linux-gnu-readelf
+            strip: aarch64-linux-gnu-strip
+          - arch: aarch64
+            target: aarch64-linux
+            libc: musl
+            cc: ''
+            zig_target: aarch64-linux-musl
+            ld: aarch64-linux-gnu-ld
+            objcopy: aarch64-linux-gnu-objcopy
+            uapi_base: /usr/aarch64-linux-gnu/include
+            uapi_asm: /usr/aarch64-linux-gnu/include/asm
+            readelf: aarch64-linux-gnu-readelf
+            strip: aarch64-linux-gnu-strip
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Install Zig
+        if: matrix.libc == 'musl'
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.14.0
+          use-cache: false
 
       - name: Install aarch64 cross toolchain
         if: matrix.arch == 'aarch64'
@@ -42,20 +85,47 @@ jobs:
           sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             binutils-aarch64-linux-gnu \
             gcc-aarch64-linux-gnu \
-            libc6-dev-arm64-cross
+            libc6-dev-arm64-cross \
+            linux-libc-dev-arm64-cross
+
+      - name: Install x86-64 UAPI headers
+        if: matrix.arch == 'x86_64' && matrix.libc == 'musl'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            linux-libc-dev
 
       - name: Build
         env:
           TARGET: ${{ matrix.target }}
+          LIBC: ${{ matrix.libc }}
           CC_VALUE: ${{ matrix.cc }}
+          ZIG_TARGET_VALUE: ${{ matrix.zig_target }}
+          LD_VALUE: ${{ matrix.ld }}
+          OBJCOPY_VALUE: ${{ matrix.objcopy }}
+          UAPI_BASE: ${{ matrix.uapi_base }}
+          UAPI_ASM: ${{ matrix.uapi_asm }}
           READELF_VALUE: ${{ matrix.readelf }}
+          STRIP_VALUE: ${{ matrix.strip }}
         run: |
           set -euo pipefail
           EXP_BIN=dirtywrap-c-exploit
           VULN_BIN=dirtywrap-c-vulnerable
 
           make clean
-          make CC="$CC_VALUE"
+          if [ "$LIBC" = "glibc" ]; then
+            make CC="$CC_VALUE"
+          else
+            make zig-musl-static \
+              ZIG_TARGET="$ZIG_TARGET_VALUE" \
+              LD="$LD_VALUE" \
+              OBJCOPY="$OBJCOPY_VALUE" \
+              UAPI_LINUX_DIR="${UAPI_BASE}/linux" \
+              UAPI_ASM_GENERIC_DIR="${UAPI_BASE}/asm-generic" \
+              UAPI_ASM_DIR="$UAPI_ASM"
+          fi
+
           file "$EXP_BIN" "$VULN_BIN" payload
 
           case "$TARGET" in
@@ -76,6 +146,10 @@ jobs:
           done
 
           for bin in "$EXP_BIN" "$VULN_BIN"; do
+            before=$(stat -c%s "$bin")
+            "$STRIP_VALUE" --strip-all "$bin"
+            after=$(stat -c%s "$bin")
+            echo "$bin stripped: $before -> $after bytes"
             file "$bin" | grep -q 'statically linked'
           done
 
@@ -85,22 +159,22 @@ jobs:
           fi
 
           mkdir -p dist
-          cp "$EXP_BIN" "dist/${EXP_BIN}-${TARGET}"
-          cp "$VULN_BIN" "dist/${VULN_BIN}-${TARGET}"
-          chmod +x "dist/${EXP_BIN}-${TARGET}" "dist/${VULN_BIN}-${TARGET}"
-          tar -C dist -czf "dist/${EXP_BIN}-${TARGET}.tar.gz" "${EXP_BIN}-${TARGET}"
-          tar -C dist -czf "dist/${VULN_BIN}-${TARGET}.tar.gz" "${VULN_BIN}-${TARGET}"
+          cp "$EXP_BIN" "dist/${EXP_BIN}-${TARGET}-${LIBC}"
+          cp "$VULN_BIN" "dist/${VULN_BIN}-${TARGET}-${LIBC}"
+          chmod +x "dist/${EXP_BIN}-${TARGET}-${LIBC}" "dist/${VULN_BIN}-${TARGET}-${LIBC}"
+          tar -C dist -czf "dist/${EXP_BIN}-${TARGET}-${LIBC}.tar.gz" "${EXP_BIN}-${TARGET}-${LIBC}"
+          tar -C dist -czf "dist/${VULN_BIN}-${TARGET}-${LIBC}.tar.gz" "${VULN_BIN}-${TARGET}-${LIBC}"
           ls -l dist
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: dirtywrap-c-${{ matrix.target }}
+          name: dirtywrap-c-${{ matrix.target }}-${{ matrix.libc }}
           path: |
-            dist/dirtywrap-c-exploit-${{ matrix.target }}
-            dist/dirtywrap-c-exploit-${{ matrix.target }}.tar.gz
-            dist/dirtywrap-c-vulnerable-${{ matrix.target }}
-            dist/dirtywrap-c-vulnerable-${{ matrix.target }}.tar.gz
+            dist/dirtywrap-c-exploit-${{ matrix.target }}-${{ matrix.libc }}
+            dist/dirtywrap-c-exploit-${{ matrix.target }}-${{ matrix.libc }}.tar.gz
+            dist/dirtywrap-c-vulnerable-${{ matrix.target }}-${{ matrix.libc }}
+            dist/dirtywrap-c-vulnerable-${{ matrix.target }}-${{ matrix.libc }}.tar.gz
           if-no-files-found: error
           retention-days: 7
 
