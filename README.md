@@ -2,62 +2,155 @@
 
 This repository holds a C implementation of the Dirty Wrap exploit.
 
-## References
+## Requirements
 
-- [`AgusNicco/DirtyWrap`](https://github.com/AgusNicco/DirtyWrap): original
-  DirtyWrap exploit.
-- [Dirty Wrap writeup](https://agus.red/DirtyWrap): full details about the
-  bug.
-- [`tgies/copy-fail-c`](https://github.com/tgies/copy-fail-c): C
-  implementation whose embedded-payload build approach inspired this port.
+Running the exploit or checker requires:
 
-## C version
+- a Linux kernel with kTLS support; the `tls` module must already be loaded or
+  loadable by the current user;
+- a readable setuid-root target executable (default: `/bin/su`);
+- the target must not be on a `nosuid` mount and must be at least as large as
+  the embedded payload.
 
-The C implementation builds a tiny freestanding static ELF payload from
-`payload.c`, embeds it into the dropper, and overwrites the target file's
-page cache starting at offset 0. Because the target is replaced by a complete
-payload ELF, the exploit does not depend on the target being PIE or on its
-entry-point layout.
+The target and the built binaries must use the same architecture.
+
+## Build
+
+Every build command produces:
+
+- `dirtywrap-c-exploit`
+- `dirtywrap-c-vulnerable`
+
+Run `make clean` before switching architecture or libc variant.
+
+### glibc version
+
+Prerequisites: a C compiler and GNU make/binutils.
+
+Native build:
 
 ```sh
 make
+```
+
+Cross-compile for aarch64 on Ubuntu/Debian:
+
+```sh
+sudo apt-get install gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+  libc6-dev-arm64-cross linux-libc-dev-arm64-cross
+
+make CC=aarch64-linux-gnu-gcc
+```
+
+`LD` and `OBJCOPY` are derived from `CC` automatically. If your toolchain
+cannot report them, pass `LD=...` and `OBJCOPY=...` explicitly.
+
+### musl version
+
+musl builds are statically linked and considerably smaller than static glibc
+builds.
+
+#### Option 1: native musl-gcc
+
+Prerequisites:
+
+- `musl-tools` providing `musl-gcc`;
+- Linux UAPI headers (for example `linux-libc-dev` on Ubuntu/Debian).
+
+```sh
+make musl-static
+```
+
+`musl-static` creates `.musl-shim` and points it at the kernel UAPI headers
+needed for `payload.c`. Override the paths with `UAPI_LINUX_DIR`,
+`UAPI_ASM_GENERIC_DIR`, and `UAPI_ASM_DIR` if needed.
+
+#### Option 2: Zig musl cross-build
+
+Prerequisites:
+
+- `zig` in `PATH` (CI uses Zig 0.14.0);
+- target GNU binutils for payload embedding and section stripping;
+- target kernel UAPI headers.
+
+For aarch64 on Ubuntu/Debian:
+
+```sh
+sudo apt-get install binutils-aarch64-linux-gnu linux-libc-dev-arm64-cross
+
+make zig-musl-static \
+  ZIG_TARGET=aarch64-linux-musl \
+  LD=aarch64-linux-gnu-ld \
+  OBJCOPY=aarch64-linux-gnu-objcopy \
+  UAPI_LINUX_DIR=/usr/aarch64-linux-gnu/include/linux \
+  UAPI_ASM_GENERIC_DIR=/usr/aarch64-linux-gnu/include/asm-generic \
+  UAPI_ASM_DIR=/usr/aarch64-linux-gnu/include/asm
+```
+
+For x86-64 with Zig:
+
+```sh
+make zig-musl-static ZIG_TARGET=x86_64-linux-musl
+```
+
+## Usage
+
+```sh
 ./dirtywrap-c-exploit [target] [command]
 ```
 
 - `target` defaults to `/bin/su`.
-- `command` is optional. If provided, the dropper runs it with
-  `/bin/sh -c` after patching; otherwise it executes the target directly.
+- `command` is optional. If supplied, it is executed with `/bin/sh -c`
+  instead of executing the target directly.
 
-The target must be readable, at least as large as the embedded payload,
-setuid-root (or otherwise granted root credentials on exec), and located on a
-filesystem that does not mount with `nosuid`. The change exists only in the
-page cache and disappears after a reboot or `drop_caches`.
-
-Supported payload architectures are x86-64 and aarch64. Cross-compile with the
-matching toolchain, for example:
+Examples:
 
 ```sh
-make CC=aarch64-linux-gnu-gcc
+./dirtywrap-c-exploit
+./dirtywrap-c-exploit /path/to/setuid-binary
+./dirtywrap-c-exploit /bin/su '/bin/su'
 ```
 
-`make` also builds `dirtywrap-c-vulnerable`, a separate non-destructive checker. It creates
-a temporary file, writes known contents, uses the same kTLS page-cache write
-primitive to replace the cached bytes with a marker, reads back the result,
-and unlinks the test file. No system file is modified, and the checker is not
-linked into `dirtywrap-c-exploit`.
+On kernels older than 6.5 the exploit uses a race path. A VM with only one
+vCPU may not win the race reliably; assign at least two vCPUs.
+
+The page-cache change is memory-only and disappears after a reboot or
+`drop_caches`.
+
+## Vulnerability checker
 
 ```sh
 ./dirtywrap-c-vulnerable [timeout_seconds]
 ```
 
-Default timeout is 3 seconds. Exit codes:
+The checker creates a temporary file, tests the same page-cache primitive
+against it, reads the result, and unlinks the file. It does not modify system
+files.
 
-- `100`: vulnerable; the test file's page cache was mutated
-- `0`: primitive ran but cached bytes did not change
-- `2`: kTLS/TLS_TX unavailable; vulnerability state cannot be determined
-- `3`: inconclusive; old-kernel race path did not land within the timeout
-- `1`: other runtime error
+Default timeout: 3 seconds.
+
+Exit codes:
+
+- `100`: vulnerable
+- `0`: primitive ran, page cache did not change
+- `2`: kTLS/TLS_TX unavailable; cannot determine
+- `3`: inconclusive; old-kernel race did not land within the timeout
+- `1`: runtime error
 
 The checker verifies only the page-cache write primitive, not whether a
-particular setuid target and embedded payload successfully produce a root
-shell.
+particular setuid target and payload produce a root shell.
+
+## References
+
+- [`AgusNicco/DirtyWrap`](https://github.com/AgusNicco/DirtyWrap): original
+  DirtyWrap exploit.
+- [Dirty Wrap writeup](https://agus.red/DirtyWrap): vulnerability details and
+  affected kernels.
+- [`tgies/copy-fail-c`](https://github.com/tgies/copy-fail-c): C port used as
+  a build reference.
+
+## Disclaimer
+
+This exploit is published for security research and authorized testing only.
+Use it only against systems you own or have explicit permission to test. The
+authors are not responsible for misuse or damage caused by this software.
